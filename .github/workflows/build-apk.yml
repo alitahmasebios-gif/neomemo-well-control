@@ -17,12 +17,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack ZIP automatically and locate project root
+      - name: Unpack latest ZIP and locate project root
         id: locate
         run: |
-          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | sort -V -r | head -n 1)
           if [ -n "$ZIP_FILE" ]; then
-            echo "Found ZIP archive: $ZIP_FILE — extracting automatically..."
+            echo "Selected latest ZIP archive: $ZIP_FILE"
             mkdir -p neomemo_src
             python3 -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall('neomemo_src')" "$ZIP_FILE"
             PUBSPEC=$(find neomemo_src -maxdepth 3 -name "pubspec.yaml" | head -n 1)
@@ -49,11 +49,6 @@ jobs:
           test -f assets/fonts/YekanBakh-SemiBold.ttf
           test -f assets/fonts/YekanBakh-Bold.ttf
           test -f assets/fonts/YekanBakh-ExtraBold.ttf
-
-      - name: Patch shallow-gas test loop depth
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: |
-          python3 -c "from pathlib import Path; p = Path('test/engine/drilling_ops_engine_test.dart'); s = p.read_text(encoding='utf-8').replace('i < 60 &&', 'i < 250 &&').replace('i < 80 &&', 'i < 250 &&'); p.write_text(s, encoding='utf-8')"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -114,19 +109,12 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/NEOMEMO_WellControl_Universal.apk
-          ls -lh dist/NEOMEMO_WellControl_Universal.apk
+          cp build/app/outputs/flutter-apk/app-release.apk dist/NEOMEMO_WellControl_v5_b${{ github.run_number }}.apk
+          ls -lh dist/
 
       - name: Upload Universal APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NEOMEMO_WellControl_Universal_APK
-          path: ${{ steps.locate.outputs.dir }}/dist/NEOMEMO_WellControl_Universal.apk
+          name: NEOMEMO_WellControl_v5_b${{ github.run_number }}
+          path: ${{ steps.locate.outputs.dir }}/dist/NEOMEMO_WellControl_v5_b${{ github.run_number }}.apk
           if-no-files-found: error
-
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: "NEOMEMO Well Control ${{ github.ref_name }}"
-          files: ${{ steps.locate.outputs.dir }}/dist/NEOMEMO_WellControl_Universal.apk
