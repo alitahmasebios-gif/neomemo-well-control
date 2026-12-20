@@ -27,7 +27,6 @@ jobs:
               echo "::error::Commit the extracted project at the repository root or upload $archive alongside this workflow."
               exit 1
             fi
-            # The checked-in workflow stays authoritative in archive mode.
             unzip -q -o "$archive" -x '.github/*'
           fi
 
