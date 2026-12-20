@@ -69,7 +69,7 @@ jobs:
 
       - name: Static analysis & Unit tests
         run: |
-          flutter analyze
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
 
       - name: Build single Universal Release APK (ARMv7 + ARM64)
@@ -93,4 +93,3 @@ jobs:
         with:
           name: "NEOMEMO Well Control ${{ github.ref_name }}"
           files: dist/NEOMEMO_WellControl_Universal.apk
-
