@@ -7,26 +7,48 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-universal-apk:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Verify bundled offline assets
+      - name: Locate project and verify bundled assets
+        shell: bash
         run: |
-          test -f assets/images/neomemo_wc_logo.png
-          test -f assets/images/neomemo_wc_icon_adaptive.png
-          test -f assets/images/neomemo_wc_icon_legacy.png
-          test -f assets/fonts/YekanBakh-Light.ttf
-          test -f assets/fonts/YekanBakh-Regular.ttf
-          test -f assets/fonts/YekanBakh-SemiBold.ttf
-          test -f assets/fonts/YekanBakh-Bold.ttf
-          test -f assets/fonts/YekanBakh-ExtraBold.ttf
+          archive=NEOMEMO_WellControl_Flutter_Release.zip
+          if [[ ! -f pubspec.yaml ]]; then
+            if [[ ! -f "$archive" ]]; then
+              echo "::error::Commit the extracted project at the repository root or upload $archive alongside this workflow."
+              exit 1
+            fi
+            # The checked-in workflow stays authoritative in archive mode.
+            unzip -q -o "$archive" -x '.github/*'
+          fi
+
+          missing=0
+          for file in \
+            pubspec.yaml lib/main.dart scripts/configure_android.py \
+            assets/images/neomemo_wc_logo.png \
+            assets/images/neomemo_wc_icon_adaptive.png \
+            assets/images/neomemo_wc_icon_legacy.png \
+            assets/fonts/YekanBakh-Light.ttf \
+            assets/fonts/YekanBakh-Regular.ttf \
+            assets/fonts/YekanBakh-SemiBold.ttf \
+            assets/fonts/YekanBakh-Bold.ttf \
+            assets/fonts/YekanBakh-ExtraBold.ttf
+          do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty project file: $file"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -38,62 +60,97 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.41.0'
           cache: true
 
-      - name: Generate Android scaffold if missing
+      - name: Prepare Android scaffold
+        shell: bash
         run: |
-          if [ ! -f android/gradlew ]; then
-            flutter create . --platforms=android --org ir.drillingfluid --project-name neomemo_well_control
+          if [[ ! -f android/app/build.gradle.kts ]]; then
+            flutter create --no-pub --platforms=android --org ir.drillingfluid --project-name neomemo_well_control .
           fi
+          if [[ -e android/key.properties ]]; then
+            echo "::error::Do not commit or bundle android/key.properties. Configure GitHub Actions Secrets instead."
+            exit 1
+          fi
+          python3 scripts/configure_android.py
 
-      - name: Decode Release Keystore (optional)
+      - name: Prepare release signing (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "KEYSTORE_BASE64 is not set; skipping keystore setup."
-            exit 0
-          fi
+        run: python3 scripts/configure_android.py --ci-signing
 
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/neomemo-release.jks
-          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=neomemo-release.jks\n' \
-            "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
-
-      - name: Apply NEOMEMO Android Manifest & Gradle config
-        run: python3 scripts/configure_android.py
-
-      - name: Install dependencies
+      - name: Install Flutter dependencies
         run: flutter pub get
 
-      - name: Generate safe-zone Android Launcher Icons
+      - name: Generate Android launcher icons
         run: dart run flutter_launcher_icons
 
-      - name: Static analysis & Unit tests
+      - name: Static analysis and tests
         run: |
           flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
 
-      - name: Build single Universal Release APK (ARMv7 + ARM64)
+      - name: Build Universal APK (ARMv7 and ARM64)
         run: flutter build apk --release --target-platform android-arm,android-arm64
 
-      - name: Package final Universal APK
+      - name: Verify APK and prepare artifact
+        shell: bash
         run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not configured}}
+          apksigner=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [[ -z "$apksigner" ]]; then
+            echo '::error::Android apksigner is missing.'
+            exit 1
+          fi
+          "$apksigner" verify "$apk"
+          python3 - "$apk" <<'PY'
+          import sys
+          from zipfile import ZipFile
+          with ZipFile(sys.argv[1]) as apk:
+              names = set(apk.namelist())
+          for abi in ('armeabi-v7a', 'arm64-v8a'):
+              for library in ('libapp.so', 'libflutter.so'):
+                  path = f'lib/{abi}/{library}'
+                  if path not in names:
+                      sys.exit(f'::error::APK is missing {path}')
+          PY
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/NEOMEMO_WellControl_Universal.apk
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            cp "$apk" dist/NEOMEMO_WellControl_Universal.apk
+          else
+            cp "$apk" dist/NEOMEMO_WellControl_Preview.apk
+          fi
 
-      - name: Upload Universal APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NEOMEMO_WellControl_Universal_APK
-          path: dist/NEOMEMO_WellControl_Universal.apk
+          name: NEOMEMO_APK
+          path: dist/*.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-universal-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: NEOMEMO_APK
+          path: dist
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "NEOMEMO Well Control ${{ github.ref_name }}"
+          name: 'NEOMEMO Well Control ${{ github.ref_name }}'
+          body: 'Single offline APK for ARMv7 and ARM64 Android devices.'
           files: dist/NEOMEMO_WellControl_Universal.apk
+          fail_on_unmatched_files: true
