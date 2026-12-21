@@ -42,6 +42,7 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           test -f assets/images/neomemo_wc_logo.png
+          test -f assets/images/neomemo_wc_mark.png
           test -f assets/images/neomemo_wc_icon_adaptive.png
           test -f assets/images/neomemo_wc_icon_legacy.png
           test -f assets/fonts/YekanBakh-Light.ttf
@@ -106,15 +107,26 @@ jobs:
         run: flutter build apk --release --target-platform android-arm,android-arm64
 
       - name: Package final Universal APK
+        id: pkg
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
+          VER=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          APK_NAME="NEOMEMO_WellControl_v${VER}_b${{ github.run_number }}"
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/NEOMEMO_WellControl_v5_b${{ github.run_number }}.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}.apk"
+          echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           ls -lh dist/
 
       - name: Upload Universal APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NEOMEMO_WellControl_v5_b${{ github.run_number }}
-          path: ${{ steps.locate.outputs.dir }}/dist/NEOMEMO_WellControl_v5_b${{ github.run_number }}.apk
+          name: ${{ steps.pkg.outputs.name }}
+          path: ${{ steps.locate.outputs.dir }}/dist/${{ steps.pkg.outputs.name }}.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "NEOMEMO Well Control ${{ github.ref_name }}"
+          files: ${{ steps.locate.outputs.dir }}/dist/${{ steps.pkg.outputs.name }}.apk
