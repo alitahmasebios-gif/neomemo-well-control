@@ -5,6 +5,17 @@ on:
     branches: [ main, master ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'نسخه نمایشی اختیاری (مثلاً 4.3.1 — خالی = خواندن از pubspec.yaml)'
+        required: false
+        default: ''
+        type: string
+      version_code:
+        description: 'شماره بیلد اختیاری (مثلاً 27 — خالی = خواندن از pubspec.yaml)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -37,6 +48,73 @@ jobs:
           PROJ_DIR=$(dirname "$PUBSPEC")
           echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
           echo "Flutter project root: $PROJ_DIR"
+
+      - name: Resolve & sync App Version (versionName + versionCode)
+        id: ver
+        working-directory: ${{ steps.locate.outputs.dir }}
+        env:
+          INPUT_VER_NAME: ${{ inputs.version_name }}
+          INPUT_VER_CODE: ${{ inputs.version_code }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          pub_path = Path("pubspec.yaml")
+          pub_txt = pub_path.read_text(encoding="utf-8")
+          m = re.search(r"^version:\s*([^\s+#]+)(?:\+(\d+))?", pub_txt, re.MULTILINE)
+          if not m:
+              raise SystemExit("ERROR: Could not parse version in pubspec.yaml")
+
+          ver_name = m.group(1).strip()
+          ver_code = (m.group(2) or os.environ.get("GITHUB_RUN_NUMBER", "1")).strip()
+
+          # Priority 1: Git tag like v4.4.0 overrides versionName automatically
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag = os.environ.get("GITHUB_REF_NAME", "").lstrip("vV").strip()
+              if re.match(r"^\d+\.\d+\.\d+", tag):
+                  ver_name = tag
+
+          # Priority 2: Manual workflow_dispatch inputs override both if provided
+          in_name = os.environ.get("INPUT_VER_NAME", "").strip().lstrip("vV")
+          in_code = os.environ.get("INPUT_VER_CODE", "").strip()
+          if in_name:
+              ver_name = in_name
+          if in_code:
+              if not in_code.isdigit():
+                  raise SystemExit(f"ERROR: version_code must be an integer, got: {in_code}")
+              ver_code = in_code
+
+          # Sync pubspec.yaml
+          new_pub = re.sub(
+              r"^version:\s*.*$",
+              f"version: {ver_name}+{ver_code}",
+              pub_txt,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          pub_path.write_text(new_pub, encoding="utf-8")
+
+          # Sync lib/core/config/neomemo_brand.dart so in-app UI matches APK metadata 100%
+          brand_path = Path("lib/core/config/neomemo_brand.dart")
+          if brand_path.exists():
+              btxt = brand_path.read_text(encoding="utf-8")
+              btxt = re.sub(
+                  r"static const String appVersion\s*=\s*'[^']*';",
+                  f"static const String appVersion = '{ver_name}';",
+                  btxt,
+                  count=1,
+              )
+              brand_path.write_text(btxt, encoding="utf-8")
+
+          print(f"Resolved Version -> versionName={ver_name}, versionCode={ver_code}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"name={ver_name}\n")
+              out.write(f"code={ver_code}\n")
+          PY
 
       - name: Verify bundled offline assets
         working-directory: ${{ steps.locate.outputs.dir }}
@@ -104,14 +182,19 @@ jobs:
 
       - name: Build single Universal Release APK (ARMv7 + ARM64)
         working-directory: ${{ steps.locate.outputs.dir }}
-        run: flutter build apk --release --target-platform android-arm,android-arm64
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64 \
+            --build-name="${{ steps.ver.outputs.name }}" \
+            --build-number="${{ steps.ver.outputs.code }}" \
+            --dart-define="APP_VERSION=${{ steps.ver.outputs.name }}" \
+            --dart-define="APP_BUILD=${{ steps.ver.outputs.code }}"
 
       - name: Package final Universal APK
         id: pkg
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
-          VER=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          APK_NAME="NEOMEMO_WellControl_v${VER}_b${{ github.run_number }}"
+          APK_NAME="NEOMEMO_WellControl_v${{ steps.ver.outputs.name }}_b${{ steps.ver.outputs.code }}"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}.apk"
           echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
@@ -128,5 +211,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "NEOMEMO Well Control ${{ github.ref_name }}"
+          name: "NEOMEMO Well Control v${{ steps.ver.outputs.name }} (Build ${{ steps.ver.outputs.code }})"
           files: ${{ steps.locate.outputs.dir }}/dist/${{ steps.pkg.outputs.name }}.apk
